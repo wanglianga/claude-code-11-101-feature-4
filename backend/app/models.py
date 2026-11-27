@@ -7,6 +7,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -127,6 +128,10 @@ class Permit(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    # 夜间临时供电联动：无法确认供电的警示/用电设施不能作为开工依据
+    power_hold: Mapped[bool] = mapped_column(Boolean, default=False)
+    power_hold_reason: Mapped[str] = mapped_column(Text, default="")
 
     revisions: Mapped[list["ControlRevision"]] = relationship(
         back_populates="permit", cascade="all, delete-orphan", order_by="ControlRevision.revision_no"
@@ -370,3 +375,223 @@ class OpeningConfirmation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     permits: Mapped[list[Permit]] = relationship(secondary=opening_permit_links)
+
+
+# ======================================================================
+# 夜间临时供电（全部为虚构功率与开关模拟器，不做任何真实电气设计推断）
+# ======================================================================
+
+
+class PowerSource(Base):
+    """虚构临时电源（发电机等），只登记额定容量与开关模拟器行为。"""
+
+    __tablename__ = "power_sources"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(24), default="generator")  # generator / mains_demo
+    rated_kw: Mapped[float] = mapped_column(Float, default=0.0)
+    # available 可用 / running 运行 / making_safe 拟断电 / offline 已断电（不可用）
+    status: Mapped[str] = mapped_column(String(16), default="available", index=True)
+    fault_note: Mapped[str] = mapped_column(Text, default="")
+    # 开关模拟器：manual / auto_success / auto_reject
+    sim_mode: Mapped[str] = mapped_column(String(16), default="auto_success")
+    sim_delay_seconds: Mapped[float] = mapped_column(Float, default=0.6)
+    sim_drop_connect: Mapped[bool] = mapped_column(Boolean, default=False)  # 模拟接通回执丢失
+    sim_drop_disconnect: Mapped[bool] = mapped_column(Boolean, default=False)  # 模拟断开回执丢失
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class DistributionBranch(Base):
+    """虚构配电支路。同一时刻最多接一个“已确认”电源；各状态严格区分。"""
+
+    __tablename__ = "distribution_branches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    # planned 计划接线 / isolated 已隔离 / connected 现场已接通 / fault 故障 / offline 停用
+    status: Mapped[str] = mapped_column(String(16), default="planned", index=True)
+    # 当前已确认电源（切换事务期间可为旧源，且按“未知”处理）
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("power_sources.id"), nullable=True)
+    # 方案计划接入的目标电源（未确认前 source_id 仍为空）
+    target_source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("power_sources.id"), nullable=True
+    )
+    # pending_connect / pending_disconnect 切换中
+    pending_switch: Mapped[str] = mapped_column(String(24), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+    source: Mapped["PowerSource | None"] = relationship(foreign_keys=[source_id])
+    target_source: Mapped["PowerSource | None"] = relationship(foreign_keys=[target_source_id])
+
+
+class PowerPlan(Base):
+    """供电方案：把作业机与照明分配到电源与支路上（独立发电机 / 集中并联错峰）。"""
+
+    __tablename__ = "power_plans"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    permit_id: Mapped[int] = mapped_column(ForeignKey("permits.id"), index=True)
+    # independent 独立电源 / centralized 集中供电
+    strategy: Mapped[str] = mapped_column(String(16), default="independent")
+    # proposed 计划 / applied 已申请 / approved 接线+送电审批通过 / active 已送电 /
+    # suspended 电力暂停 / completed 已收工
+    status: Mapped[str] = mapped_column(String(16), default="proposed", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    tasks: Mapped[list["PowerTask"]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan", order_by="PowerTask.seq"
+    )
+    worker_orders: Mapped[list["PowerWorkOrder"]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan", order_by="PowerWorkOrder.id"
+    )
+    faults: Mapped[list["PowerFault"]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan", order_by="PowerFault.id"
+    )
+
+
+class PowerTask(Base):
+    """用电任务：运行功率、启动功率、启动持续时间、依赖的配电支路。"""
+
+    __tablename__ = "power_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("power_plans.id"), index=True)
+    permit_id: Mapped[int] = mapped_column(ForeignKey("permits.id"), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(24), default="machine")  # machine 作业机 / lighting 照明
+    run_kw: Mapped[float] = mapped_column(Float, default=0.0)
+    start_kw: Mapped[float] = mapped_column(Float, default=0.0)
+    start_seconds: Mapped[float] = mapped_column(Float, default=60.0)
+    # 启动窗口起点；为空表示尚未开始启动（排程顺序由 seq / 状态共同表达）
+    startup_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # planned 计划 / queued 待启动 / starting 启动中 / running 稳态运行 / standby 备用 /
+    # stopped 已停机 / cancelled 已取消
+    status: Mapped[str] = mapped_column(String(16), default="planned", index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    plan: Mapped[PowerPlan] = relationship(back_populates="tasks")
+    branch_links: Mapped[list["TaskBranch"]] = relationship(
+        back_populates="task", cascade="all, delete-orphan", order_by="TaskBranch.id"
+    )
+    startups: Mapped[list["PowerStartup"]] = relationship(
+        back_populates="task", cascade="all, delete-orphan", order_by="PowerStartup.id"
+    )
+
+    @property
+    def is_lighting(self) -> bool:
+        return self.kind == "lighting"
+
+
+class TaskBranch(Base):
+    __tablename__ = "task_branches"
+    __table_args__ = (UniqueConstraint("task_id", "branch_id", name="uq_task_branch"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("power_tasks.id", ondelete="CASCADE"), index=True
+    )
+    branch_id: Mapped[int] = mapped_column(
+        ForeignKey("distribution_branches.id", ondelete="CASCADE"), index=True
+    )
+
+    task: Mapped[PowerTask] = relationship(back_populates="branch_links")
+    branch: Mapped[DistributionBranch] = relationship()
+
+
+class PowerStartup(Base):
+    """一次启动请求/占用：命令必须同时核验当前连接与瞬时启动功率。"""
+
+    __tablename__ = "power_startups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("power_tasks.id"), index=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("power_plans.id"), index=True)
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("distribution_branches.id"), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("power_sources.id"), nullable=True)
+    start_demand_kw: Mapped[float] = mapped_column(Float, default=0.0)
+    request_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    window_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # pending 核验/占用中 / granted 已许可 / running 已稳态 / rejected 拒绝 / cancelled 取消
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    denied_reason: Mapped[str] = mapped_column(Text, default="")
+    cancelled_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    task: Mapped[PowerTask] = relationship(back_populates="startups")
+
+
+class PowerWorkOrder(Base):
+    """现场电工可确认的接线与送电任务（电工责任）。"""
+
+    __tablename__ = "power_work_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_no: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    plan_id: Mapped[int | None] = mapped_column(ForeignKey("power_plans.id"), nullable=True)
+    branch_id: Mapped[int] = mapped_column(ForeignKey("distribution_branches.id"), index=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("power_sources.id"), nullable=True)
+    # connect 接线+送电 / disconnect 旧源断开
+    kind: Mapped[str] = mapped_column(String(16), default="connect")
+    # pending 待电工处理 / done 已确认 / rejected 现场退回 / loss 回执未知 / cancelled 取消
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    assignee_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    confirmed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    plan: Mapped["PowerPlan | None"] = relationship(back_populates="worker_orders")
+
+
+class PowerFault(Base):
+    """支路/电源故障事件：谁受影响、造成哪些作业暂停。"""
+
+    __tablename__ = "power_faults"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    plan_id: Mapped[int | None] = mapped_column(ForeignKey("power_plans.id"), nullable=True)
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("distribution_branches.id"), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("power_sources.id"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(24), default="branch_fault")
+    affected_task_ids: Mapped[str] = mapped_column(Text, default="")
+    affected_permit_ids: Mapped[str] = mapped_column(Text, default="")
+    # active 未排除 / cleared 已排除
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    plan: Mapped[PowerPlan | None] = relationship(back_populates="faults")
+
+
+class SwitchReceipt(Base):
+    """开关/接线回执。receipt_no 唯一保证重传幂等；pending 之后的未知必须显式处置。"""
+
+    __tablename__ = "switch_receipts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    receipt_no: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("power_work_orders.id"), nullable=True)
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("distribution_branches.id"), nullable=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("power_sources.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(16), default="connect")  # connect / disconnect
+    result: Mapped[str] = mapped_column(String(16), default="confirmed")  # confirmed / rejected
+    # applied 已应用 / duplicate 重复 / stale 旧事务或已取消任务的回执 / loss 断开未知
+    disposition: Mapped[str] = mapped_column(String(16), default="applied", index=True)
+    source_tag: Mapped[str] = mapped_column(String(48), default="simulator")
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

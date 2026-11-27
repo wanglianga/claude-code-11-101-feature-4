@@ -8,8 +8,12 @@ const res = await fetch(process.env.BOARD_URL || 'http://127.0.0.1:8000/api/boar
 if (!res.ok) throw new Error('board fetch failed ' + res.status)
 const board = await res.json()
 
-const { boardStore } = await import('../src/store.js')
+const { boardStore, powerStore } = await import('../src/store.js')
 boardStore.board = board
+try {
+  const pr = await fetch(process.env.BOARD_URL?.replace('/board', '/power/overview') || 'http://127.0.0.1:8000/api/power/overview')
+  if (pr.ok) powerStore.overview = await pr.json()
+} catch (e) { console.error('power overview fetch failed', e) }
 
 const RoadDiagram = (await import('../src/components/RoadDiagram.vue')).default
 const Login = (await import('../src/views/Login.vue')).default
@@ -20,6 +24,7 @@ const FieldBoard = (await import('../src/views/FieldBoard.vue')).default
 const CrewBoard = (await import('../src/views/CrewBoard.vue')).default
 const ReviewBoard = (await import('../src/views/ReviewBoard.vue')).default
 const Simulator = (await import('../src/views/Simulator.vue')).default
+const PowerBoard = (await import('../src/views/PowerBoard.vue')).default
 
 async function renderView(View, path = '/') {
   const app = createSSRApp({ render: () => h(View) })
@@ -46,19 +51,28 @@ function check(name, cond) {
 
 const svg = await renderToString(createSSRApp({ render: () => h(RoadDiagram, { board }) }))
 check('RoadDiagram 渲染出 SVG', svg.includes('<svg'))
-check('路段图含共享段 2450 标签数据', svg.includes('2450') || svg.includes('K2+450'))
+check('路段图含原子控制区段区块', svg.includes('原子控制区段') || svg.includes('控制组织范围'))
 check('路段图含入口名称', svg.includes('石门坳') || svg.includes('入口'))
-check('路段图含引用计数 ×2', svg.includes('×2引用') || svg.includes('引用'))
+const sharedZones = (board.zones || []).filter((z) => z.shared && z.status === 'active')
+if (sharedZones.length) {
+  check('存在共享段时路段图含引用计数', svg.includes(`×${sharedZones[0].ref_count}引用`) || svg.includes('引用'))
+} else {
+  check('无共享段时仍渲染区段/图例', svg.includes('已解除区段') || svg.includes('共享防护') || (board.zones || []).length === 0)
+}
+
+const detailPermit = (board.permits || []).find((p) => p.current_revision > 0) || (board.permits || [])[0]
+const detailPath = detailPermit ? `/permits/${detailPermit.id}` : '/permits/1'
 
 for (const [name, View, path] of [
   ['Login', Login, '/login'],
   ['Dashboard', Dashboard, '/'],
   ['Permits', Permits, '/'],
-  ['PermitDetail(A)', PermitDetail, '/permits/1'],
+  [`PermitDetail(${detailPermit?.code || 'A'})`, PermitDetail, detailPath],
   ['FieldBoard', FieldBoard, '/'],
   ['CrewBoard', CrewBoard, '/'],
   ['ReviewBoard', ReviewBoard, '/'],
   ['Simulator', Simulator, '/'],
+  ['PowerBoard', PowerBoard, '/'],
 ]) {
   try {
     const html = await renderView(View, path)

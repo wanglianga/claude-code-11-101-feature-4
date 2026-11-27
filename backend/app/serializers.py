@@ -25,6 +25,7 @@ from .services.geometry import (
     merge_intervals,
     organize_interval,
 )
+from .services.power import permit_power_state
 from .services.workflow import unconfirmed_items, withdraw_blockers
 
 STATUS_LABELS = {
@@ -134,6 +135,7 @@ def board(db: Session) -> dict:
         missing = unconfirmed_items(db, p) if p.current_revision else []
         wb = withdraw_blockers(db, p) if p.session else None
         op = opening_by_permit.get(p.id)
+        pstate = permit_power_state(db, p)
 
         current_rev = next(
             (r for r in p.revisions if r.revision_no == p.current_revision), None
@@ -257,7 +259,8 @@ def board(db: Session) -> dict:
                 "items_total": len(items),
                 "items_confirmed": sum(1 for i in items if i["status"] == "confirmed"),
                 "missing_controls_count": len(missing),
-                "can_check_in": p.status == "approved" and not missing,
+                "can_check_in": p.status == "approved" and not missing and not p.power_hold,
+                "power": pstate,
                 "withdraw_readiness": wb,
                 "session": session,
                 "opening": (
@@ -376,8 +379,7 @@ def board(db: Session) -> dict:
     ]
 
     return {
-        "road": (
-            {
+        "road": (            {
                 "id": road.id,
                 "code": road.code,
                 "name": road.name,
@@ -420,4 +422,57 @@ def board(db: Session) -> dict:
         "receipts": receipt_out,
         "geometry_example": geometry_example(),
         "status_labels": STATUS_LABELS,
+        "power": power_summary(db),
+    }
+
+
+def power_summary(db: Session) -> dict:
+    """给看板用的临时供电精简摘要（详细数据走 /api/power/overview）。"""
+    from .models import DistributionBranch, PowerPlan, PowerSource
+    from .services import power as pwr
+
+    sources = db.scalars(select(PowerSource).order_by(PowerSource.id)).all()
+    branches = db.scalars(select(DistributionBranch).order_by(DistributionBranch.id)).all()
+    plans = db.scalars(select(PowerPlan).order_by(PowerPlan.id)).all()
+    return {
+        "sources": [
+            {
+                "id": s.id,
+                "code": s.code,
+                "name": s.name,
+                "rated_kw": s.rated_kw,
+                "status": s.status,
+                "status_label": pwr.SOURCE_STATUS_LABELS.get(s.status, s.status),
+                "load_kw": pwr.source_load_kw(db, s),
+            }
+            for s in sources
+        ],
+        "branches": [
+            {
+                "id": b.id,
+                "code": b.code,
+                "status": b.status,
+                "status_label": pwr.BRANCH_STATUS_LABELS.get(b.status, b.status),
+                "connected": pwr.branch_connected(b),
+                "source_id": b.source_id,
+                "pending_switch": b.pending_switch,
+            }
+            for b in branches
+        ],
+        "plans": [
+            {
+                "id": p.id,
+                "code": p.code,
+                "name": p.name,
+                "strategy": p.strategy,
+                "status": p.status,
+                "status_label": pwr.PLAN_STATUS_LABELS.get(p.status, p.status),
+                "permit_id": p.permit_id,
+                "task_statuses": [
+                    {"name": t.name, "kind": t.kind, "status": t.status} for t in p.tasks
+                ],
+            }
+            for p in plans
+        ],
+        "example": pwr.example_comparison(),
     }

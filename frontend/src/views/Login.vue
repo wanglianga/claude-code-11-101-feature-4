@@ -4,8 +4,8 @@
       <div class="login-head">
         <div class="logo">⛑</div>
         <h1>高速养护占道作业协同平台</h1>
-        <p>申请审批 · 现场布控 · 人员进退场 · 联合防护引用 · 通车复核</p>
-        <p class="muted small">道路 / 入口 / 规则 / 控制设备均为虚构模拟，不连接真实交通设施</p>
+        <p>申请审批 · 现场布控 · 人员进退场 · 联合防护引用 · 通车复核 · 夜间临时供电</p>
+        <p class="muted small">道路 / 入口 / 规则 / 控制设备 / 功率与开关均为虚构模拟，不连接真实交通或电气设施</p>
       </div>
 
       <div class="field">
@@ -65,6 +65,7 @@ const accounts = [
   { u: 'crew', label: '班组长 王强（一班）' },
   { u: 'crew3', label: '班组长 陈丽（三班）' },
   { u: 'reviewer', label: '复核员 郑衡' },
+  { u: 'electrician', label: '现场电工 罗成' },
 ]
 
 function quick(u) {

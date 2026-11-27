@@ -303,16 +303,35 @@ def check_in(db: Session, permit: Permit, user, worker_ids: list[int] | None):
             "许可临时撤销时禁止开工"
         )
     missing = unconfirmed_items(db, permit)
+    items = [
+        {
+            "item_id": i.id,
+            "category": i.category,
+            "name": i.name,
+            "status": i.status,
+        }
+        for i in missing
+    ]
+
+    # 夜间临时供电联动：无法确认供电的警示/照明设施不能继续作为开工依据
+    if permit.power_hold:
+        from .power import permit_power_state
+
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": (
+                    "本许可的警示/用电设施供电无法确认，不能作为开工依据；"
+                    "须由现场电工恢复照明支路并重新确认供电后再签到"
+                ),
+                "power_hold": True,
+                "power_hold_reason": permit.power_hold_reason,
+                "power": permit_power_state(db, permit),
+                "missing_controls": items,
+            },
+        )
+
     if missing:
-        items = [
-            {
-                "item_id": i.id,
-                "category": i.category,
-                "name": i.name,
-                "status": i.status,
-            }
-            for i in missing
-        ]
         raise HTTPException(
             status_code=409,
             detail={

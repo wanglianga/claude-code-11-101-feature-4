@@ -60,6 +60,7 @@ ROLE_LABELS = {
     "field": "现场员",
     "crew": "班组长",
     "reviewer": "复核员",
+    "electrician": "现场电工",
 }
 
 

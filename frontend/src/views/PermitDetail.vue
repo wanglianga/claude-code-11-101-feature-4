@@ -44,8 +44,7 @@
       <div v-if="p.status==='rejected'" class="alert amber">已驳回：{{ p.reject_reason }}</div>
     </div>
 
-    <div v-if="p.current_revision>0" class="grid" style="grid-template-columns: 1.25fr .75fr; align-items:start">
-      <div>
+    <div v-if="p.current_revision>0" class="grid" style="grid-template-columns: 1.25fr .75fr; align-items:start">      <div>
         <div class="card">
           <div class="card-title">
             <h3>① 现场布控逐项确认（警示 · 隔离 · 入口告知）</h3>
@@ -61,6 +60,27 @@
           <CrewPanel :permit="p" />
         </div>
 
+        <div class="card">
+          <div class="card-title">
+            <h3>②b 夜间临时供电</h3>
+            <router-link class="btn sm" to="/power">供电调度台 →</router-link>
+          </div>
+          <div v-if="p.power?.power_hold" class="alert red">
+            <b>供电受限：</b>{{ p.power.power_hold_reason }}<br />
+            <span class="small">照明/警示供电无法确认时，不能继续作为开工依据。</span>
+            <div style="margin-top:8px">
+              <button class="btn sm success" :disabled="powerBusy" @click="confirmPowerReady">照明恢复后重新确认供电</button>
+            </div>
+          </div>
+          <div v-else-if="!p.power?.plans?.length" class="small muted">该许可暂无临时供电方案（可在供电调度台按独立/集中方式新建）。</div>
+          <div v-else class="small">
+            <div v-for="pl in p.power.plans" :key="pl.plan_id" class="row" style="gap:8px;padding:4px 0">
+              <b class="mono">{{ pl.code }}</b>
+              <span class="tag" :class="pl.strategy==='independent' ? 'blue' : 'amber'">{{ pl.strategy==='independent' ? '独立双电源' : '集中供电' }}</span>
+              <span class="tag" :class="pl.energy_ok ? 'green' : 'red'">{{ pl.energy_ok ? '照明已送电运行' : '照明未确认' }}</span>
+            </div>
+          </div>
+        </div>
         <div class="card">
           <div class="card-title"><h3>③ 复核员通车确认</h3></div>
           <OpeningPanel :permit="p" />
@@ -125,6 +145,7 @@ const strategy = ref('precise')
 const reasonMode = ref('')
 const reason = ref('')
 const actionError = ref(null)
+const powerBusy = ref(false)
 
 if (!boardStore.board) refreshBoard(false)
 
@@ -165,6 +186,17 @@ async function submitReason() {
   } catch (e) {
     toast(e.response?.data?.detail?.message || e.message, 'error')
   }
+}
+
+async function confirmPowerReady() {
+  powerBusy.value = true
+  try {
+    await api.post(`/api/power/permits/${p.value.id}/confirm-power-ready`)
+    toast('供电已重新确认，主任务恢复开工依据', 'success')
+    await refreshBoard(false)
+  } catch (e) {
+    toast(e.response?.data?.detail?.message || e.message, 'error', 7000)
+  } finally { powerBusy.value = false }
 }
 
 async function reissue() {

@@ -14,11 +14,12 @@
         <router-link to="/field">🚧 现场布控确认</router-link>
         <router-link to="/crew">👷 班组进退场</router-link>
         <router-link to="/review">✅ 复核通车</router-link>
+        <router-link to="/power">🔌 夜间临时供电</router-link>
         <router-link to="/simulator">📡 布控模拟器</router-link>
       </nav>
       <div class="side-foot">
         <div class="alert blue" style="margin:0">
-          道路、桩号、入口与设备均为<b>虚构模拟资料</b>，不连接真实交通设施。
+          道路、桩号、入口与控制设备及<b>夜间临时供电功率/开关</b>均为<b>虚构模拟资料</b>，不连接真实交通或电气设施。
         </div>
       </div>
     </aside>

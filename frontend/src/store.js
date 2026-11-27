@@ -49,6 +49,16 @@ export function stopPolling() {
   boardStore.timer = null
 }
 
+// 夜间临时供电态势（详情较看板大，单独缓存；SSR 冒烟可直接注入）
+export const powerStore = reactive({ overview: null, lastAt: null })
+
+export async function refreshPower() {
+  const { data } = await api.get('/api/power/overview')
+  powerStore.overview = data
+  powerStore.lastAt = new Date()
+  return data
+}
+
 export const STATUS_COLORS = {
   draft: '#64748b',
   submitted: '#d97706',

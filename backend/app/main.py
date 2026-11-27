@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
 from .db import Base, engine
-from .routers import auth, board, crew, field, permits, review, simulator
+from .routers import auth, board, crew, field, permits, power, review, simulator
 from .seed import init_db
 
 settings = get_settings()
@@ -23,8 +23,9 @@ app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
     description=(
-        "高速养护占道作业申请、现场布控、人员进退场与通车确认协同 API。"
-        "道路、入口、规则与控制设备均为虚构模拟，不连接真实交通设施。"
+        "高速养护占道作业申请、现场布控、人员进退场、通车确认，以及夜间临时供电申请、"
+        "配电连接审批、启动许可与断电处置协同 API。"
+        "道路、入口、规则、控制设备、功率与开关均为虚构模拟，不连接真实交通或电气设施。"
     ),
     lifespan=lifespan,
 )
@@ -44,6 +45,7 @@ app.include_router(field.router)
 app.include_router(crew.router)
 app.include_router(review.router)
 app.include_router(simulator.router)
+app.include_router(power.router)
 
 
 @app.get("/api/health", tags=["health"])

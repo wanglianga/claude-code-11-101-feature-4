@@ -14,6 +14,7 @@ const routes = [
       { path: 'field', component: () => import('./views/FieldBoard.vue') },
       { path: 'crew', component: () => import('./views/CrewBoard.vue') },
       { path: 'review', component: () => import('./views/ReviewBoard.vue') },
+      { path: 'power', component: () => import('./views/PowerBoard.vue') },
       { path: 'simulator', component: () => import('./views/Simulator.vue') },
     ],
   },

@@ -2,6 +2,9 @@
   <div>
     <!-- 未开工 -->
     <div v-if="!permit.session">
+      <div v-if="permit.power?.power_hold" class="alert red">
+        <b>供电无法确认，不能开工：</b>{{ permit.power.power_hold_reason }}
+      </div>
       <div v-if="permit.can_check_in" class="alert green">
         当前许可有效，且 R{{ permit.current_revision }} 全部 {{ permit.items_total }} 项控制已确认生效，可以签到开工。
       </div>
@@ -16,6 +19,10 @@
 
     <!-- 已开工 / 撤场后 -->
     <div v-else>
+      <div v-if="permit.power?.power_hold" class="alert red">
+        <b>现场供电无法确认：</b>{{ permit.power.power_hold_reason }}
+        <div class="small">该警示/照明设施供电未恢复前，本作业不能继续作为开工依据；请现场电工重新接线送电并由现场员重新确认供电。</div>
+      </div>
       <div class="row" style="margin-bottom:10px">
         <span class="tag" :class="permit.session.status === 'on_site' ? 'red' : 'purple'">
           {{ permit.session.status === 'on_site' ? '人员在场施工中' : '已登记撤场' }}
